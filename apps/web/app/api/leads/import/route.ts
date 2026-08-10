@@ -1,105 +1,115 @@
 import { NextRequest } from "next/server";
 import { headers } from "next/headers";
-import { auth } from "@outreach/server/auth";
+import * as XLSX from "xlsx";
 import { supabase } from "@outreach/database/client";
 import { createLeadSchema } from "@outreach/shared";
+import { resolveUser } from "@outreach/server/api-key-auth";
 import type { ApiResponse } from "@outreach/shared";
 
-const REQUIRED_COLS = ["name", "platform"] as const;
+const PLATFORM_VALUES = ["linkedin","twitter","instagram","github","website","referral","email","other"] as const;
+const STATUS_VALUES = ["new","initiated","message_sent","viewed","responded","interested","meeting_scheduled","proposal_sent","negotiation","waiting","won","lost","ghosted","rejected","archived"] as const;
+const PRIORITY_VALUES = ["low","medium","high","urgent"] as const;
 
-function parseCsvRow(row: string): string[] {
-  const cells: string[] = [];
-  let current = "";
-  let inQuotes = false;
-  for (let i = 0; i < row.length; i++) {
-    const ch = row[i];
-    if (ch === '"') {
-      if (inQuotes && row[i + 1] === '"') { current += '"'; i++; }
-      else inQuotes = !inQuotes;
-    } else if (ch === "," && !inQuotes) {
-      cells.push(current.trim()); current = "";
-    } else current += ch;
-  }
-  cells.push(current.trim());
-  return cells;
+function normalise(val: unknown): string {
+  return String(val ?? "").trim();
+}
+
+function toValidEnum<T extends string>(val: string, allowed: readonly T[], fallback: T): T {
+  const v = val.toLowerCase() as T;
+  return allowed.includes(v) ? v : fallback;
 }
 
 export async function POST(request: NextRequest) {
   try {
     const headersList = await headers();
-    const session = await auth.api.getSession({ headers: headersList });
-    if (!session?.user) return Response.json({ success: false, error: "Unauthorized" } satisfies ApiResponse, { status: 401 });
+    const session = await resolveUser(headersList);
+    if (!session) return Response.json({ success: false, error: "Unauthorized" } satisfies ApiResponse, { status: 401 });
 
-    const text = await request.text();
-    const lines = text.split(/\r?\n/).filter((l) => l.trim());
-    if (lines.length < 2) return Response.json({ success: false, error: "CSV must have a header row and at least one data row" } satisfies ApiResponse, { status: 400 });
+    const formData = await request.formData();
+    const file = formData.get("file") as File | null;
+    if (!file) return Response.json({ success: false, error: "No file provided" } satisfies ApiResponse, { status: 400 });
 
-    const columnHeaders = parseCsvRow(lines[0]).map((h) => h.toLowerCase().trim());
-    for (const col of REQUIRED_COLS) {
-      if (!columnHeaders.includes(col)) return Response.json({ success: false, error: `Missing required column: "${col}"` } satisfies ApiResponse, { status: 400 });
-    }
+    const buffer = Buffer.from(await file.arrayBuffer());
+    const workbook = XLSX.read(buffer, { type: "buffer" });
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "" });
 
-    const userId = session.user.id;
-    const results = { created: 0, skipped: 0, errors: [] as string[] };
+    if (!rows.length) return Response.json({ success: false, error: "No rows found in file" } satisfies ApiResponse, { status: 400 });
 
-    for (let i = 1; i < lines.length; i++) {
-      const values = parseCsvRow(lines[i]);
-      const row: Record<string, string> = {};
-      columnHeaders.forEach((h, idx) => { row[h] = values[idx] ?? ""; });
+    const inserts: object[] = [];
+    const errors: { row: number; error: string }[] = [];
 
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
       const raw = {
-        name: row.name, platform: row.platform,
-        company: row.company || undefined, designation: row.designation || undefined,
-        industry: row.industry || undefined, email: row.email || undefined,
-        phone: row.phone || undefined, website: row.website || undefined,
-        linkedin: row.linkedin || undefined, twitter: row.twitter || undefined,
-        instagram: row.instagram || undefined, github: row.github || undefined,
-        location: row.location || undefined, bio: row.bio || undefined,
-        status: row.status || "new", priority: row.priority || "medium",
-        response: row.response || "none",
-        budget: row.budget ? Number(row.budget) : undefined,
-        expectedRevenue: row.expectedrevenue ? Number(row.expectedrevenue) : undefined,
-        projectType: row.projecttype || undefined,
-        tags: row.tags ? row.tags.split(";").map((t) => t.trim()).filter(Boolean) : [],
-        nextFollowUp: row.nextfollowup || undefined,
+        name: normalise(r["name"] ?? r["Name"]),
+        company: normalise(r["company"] ?? r["Company"]) || undefined,
+        designation: normalise(r["designation"] ?? r["Designation"]) || undefined,
+        industry: normalise(r["industry"] ?? r["Industry"]) || undefined,
+        email: normalise(r["email"] ?? r["Email"]) || undefined,
+        phone: normalise(r["phone"] ?? r["Phone"]) || undefined,
+        location: normalise(r["location"] ?? r["Location"]) || undefined,
+        bio: normalise(r["bio"] ?? r["Bio"]) || undefined,
+        linkedin: normalise(r["linkedin"] ?? r["LinkedIn"]) || undefined,
+        twitter: normalise(r["twitter"] ?? r["Twitter"]) || undefined,
+        github: normalise(r["github"] ?? r["GitHub"]) || undefined,
+        instagram: normalise(r["instagram"] ?? r["Instagram"]) || undefined,
+        website: normalise(r["website"] ?? r["Website"]) || undefined,
+        platform: toValidEnum(normalise(r["platform"] ?? r["Platform"]), PLATFORM_VALUES, "other"),
+        status: toValidEnum(normalise(r["status"] ?? r["Status"]), STATUS_VALUES, "new"),
+        priority: toValidEnum(normalise(r["priority"] ?? r["Priority"]), PRIORITY_VALUES, "medium"),
+        tags: normalise(r["tags"] ?? r["Tags"]) ? normalise(r["tags"] ?? r["Tags"]).split(",").map((t) => t.trim()).filter(Boolean) : [],
+        budget: r["budget"] ?? r["Budget"] ? Number(r["budget"] ?? r["Budget"]) || undefined : undefined,
       };
 
       const parsed = createLeadSchema.safeParse(raw);
       if (!parsed.success) {
-        results.errors.push(`Row ${i}: ${parsed.error.issues[0]?.message ?? "Validation error"}`);
-        results.skipped++;
+        errors.push({ row: i + 2, error: parsed.error.issues[0]?.message ?? "Validation error" });
         continue;
       }
 
-      const { email, linkedin } = parsed.data;
-      if (email || linkedin) {
-        const orParts: string[] = [];
-        if (email) orParts.push(`email.eq.${email}`);
-        if (linkedin) orParts.push(`linkedin.eq.${linkedin}`);
-        const { data: existing } = await supabase.from("leads").select("id").eq("user_id", userId).or(orParts.join(",")).maybeSingle();
-        if (existing) { results.skipped++; continue; }
-      }
-
-      const { error: insertError } = await supabase.from("leads").insert({
-        user_id: userId,
-        name: parsed.data.name, company: parsed.data.company ?? null,
-        designation: parsed.data.designation ?? null, industry: parsed.data.industry ?? null,
-        email: parsed.data.email ?? null, phone: parsed.data.phone ?? null,
-        website: parsed.data.website ?? null, linkedin: parsed.data.linkedin ?? null,
-        twitter: parsed.data.twitter ?? null, instagram: parsed.data.instagram ?? null,
-        github: parsed.data.github ?? null, location: parsed.data.location ?? null,
-        bio: parsed.data.bio ?? null, tags: parsed.data.tags ?? [],
-        priority: parsed.data.priority, status: parsed.data.status,
-        platform: parsed.data.platform, response: parsed.data.response,
-        budget: parsed.data.budget ?? null, expected_revenue: parsed.data.expectedRevenue ?? null,
-        project_type: parsed.data.projectType ?? null, next_follow_up: parsed.data.nextFollowUp ?? null,
+      inserts.push({
+        user_id: session.id,
+        name: parsed.data.name,
+        company: parsed.data.company ?? null,
+        designation: parsed.data.designation ?? null,
+        industry: parsed.data.industry ?? null,
+        email: parsed.data.email ?? null,
+        phone: parsed.data.phone ?? null,
+        location: parsed.data.location ?? null,
+        bio: parsed.data.bio ?? null,
+        linkedin: parsed.data.linkedin ?? null,
+        twitter: parsed.data.twitter ?? null,
+        github: parsed.data.github ?? null,
+        instagram: parsed.data.instagram ?? null,
+        website: parsed.data.website ?? null,
+        platform: parsed.data.platform,
+        status: parsed.data.status,
+        priority: parsed.data.priority,
+        response: "none",
+        tags: parsed.data.tags,
+        budget: parsed.data.budget ?? null,
       });
-
-      if (insertError) { results.errors.push(`Row ${i}: ${insertError.message}`); results.skipped++; }
-      else results.created++;
     }
 
-    return Response.json({ success: true, data: results, message: `Imported ${results.created} leads. Skipped ${results.skipped}.` } satisfies ApiResponse);
+    if (!inserts.length) {
+      return Response.json({ success: false, error: "No valid rows to import", data: { errors } } satisfies ApiResponse, { status: 400 });
+    }
+
+    // Insert in batches of 50
+    let inserted = 0;
+    for (let i = 0; i < inserts.length; i += 50) {
+      const batch = inserts.slice(i, i + 50);
+      const { error } = await supabase.from("leads").insert(batch);
+      if (error) throw error;
+      inserted += batch.length;
+    }
+
+    return Response.json({
+      success: true,
+      message: `Imported ${inserted} lead${inserted !== 1 ? "s" : ""}${errors.length ? ` (${errors.length} row${errors.length !== 1 ? "s" : ""} skipped)` : ""}`,
+      data: { inserted, skipped: errors.length, errors },
+    } satisfies ApiResponse);
   } catch (error) {
     console.error("[leads/import] POST error:", error);
     return Response.json({ success: false, error: "Internal server error" } satisfies ApiResponse, { status: 500 });

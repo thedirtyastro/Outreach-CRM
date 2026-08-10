@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useEffect, useState } from "react";
-import { Search, SlidersHorizontal, Plus, LayoutGrid, List } from "lucide-react";
+import { Search, Plus, LayoutGrid, List, FileSpreadsheet } from "lucide-react";
 import { useLeadsStore } from "@/store/leads.store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,9 +9,10 @@ import { cn } from "@/lib/utils";
 
 interface LeadsToolbarProps {
   onAddLead?: () => void;
+  onImport?: () => void;
 }
 
-export function LeadsToolbar({ onAddLead }: LeadsToolbarProps) {
+export function LeadsToolbar({ onAddLead, onImport }: LeadsToolbarProps) {
   const { filters, view, setFilters, setView } = useLeadsStore();
   const [searchValue, setSearchValue] = useState(filters.search ?? "");
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -67,6 +68,12 @@ export function LeadsToolbar({ onAddLead }: LeadsToolbarProps) {
             <LayoutGrid className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Import */}
+        <Button variant="outline" size="sm" onClick={onImport} className="gap-1.5">
+          <FileSpreadsheet className="w-4 h-4" />
+          Import
+        </Button>
 
         {/* Add lead */}
         <Button onClick={onAddLead} size="sm" className="gap-1.5">
