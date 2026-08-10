@@ -5,6 +5,9 @@ import { supabase } from "@outreach/database/client";
 import { createLeadSchema } from "@outreach/shared";
 import { resolveUser } from "@outreach/server/api-key-auth";
 import type { ApiResponse } from "@outreach/shared";
+import type { Database } from "@outreach/database";
+
+type LeadInsert = Database["public"]["Tables"]["leads"]["Insert"];
 
 const PLATFORM_VALUES = ["linkedin","twitter","instagram","github","website","referral","email","other"] as const;
 const STATUS_VALUES = ["new","initiated","message_sent","viewed","responded","interested","meeting_scheduled","proposal_sent","negotiation","waiting","won","lost","ghosted","rejected","archived"] as const;
@@ -36,7 +39,7 @@ export async function POST(request: NextRequest) {
 
     if (!rows.length) return Response.json({ success: false, error: "No rows found in file" } satisfies ApiResponse, { status: 400 });
 
-    const inserts: object[] = [];
+    const inserts: LeadInsert[] = [];
     const errors: { row: number; error: string }[] = [];
 
     for (let i = 0; i < rows.length; i++) {
