@@ -85,7 +85,7 @@ export function ExcelImportDialog({ open, onOpenChange, onSuccess }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FileSpreadsheet className="w-5 h-5 text-primary" />
@@ -104,6 +104,25 @@ export function ExcelImportDialog({ open, onOpenChange, onSuccess }: Props) {
               <Download className="w-3.5 h-3.5" />
               Template
             </Button>
+          </div>
+
+          {/* Required fields info */}
+          <div className="p-3 rounded-lg bg-muted/30 border border-border space-y-1.5">
+            <p className="text-xs font-semibold text-foreground">Required columns</p>
+            <div className="flex flex-wrap gap-1.5">
+              {["name", "platform"].map((f) => (
+                <span key={f} className="px-2 py-0.5 rounded-md bg-primary/10 text-primary text-xs font-mono font-medium border border-primary/20">{f}</span>
+              ))}
+            </div>
+            <p className="text-xs font-semibold text-foreground pt-0.5">Optional columns</p>
+            <div className="flex flex-wrap gap-1.5">
+              {["company","designation","industry","email","phone","location","bio","status","priority","tags","budget","linkedin","twitter","github","instagram","website"].map((f) => (
+                <span key={f} className="px-2 py-0.5 rounded-md bg-muted text-muted-foreground text-xs font-mono border border-border">{f}</span>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground pt-0.5">
+              <span className="font-medium text-foreground">platform</span> values: linkedin · twitter · instagram · github · website · referral · email · other
+            </p>
           </div>
 
           {/* Drop zone */}
@@ -166,13 +185,31 @@ export function ExcelImportDialog({ open, onOpenChange, onSuccess }: Props) {
                 </span>
               </div>
               {result.errors.length > 0 && (
-                <div className="max-h-32 overflow-y-auto rounded-lg border border-border text-xs divide-y divide-border">
-                  {result.errors.map((e) => (
-                    <div key={e.row} className="flex gap-2 px-3 py-1.5 text-muted-foreground">
-                      <span className="shrink-0 font-medium">Row {e.row}</span>
-                      <span>{e.error}</span>
-                    </div>
-                  ))}
+                <div className="max-h-40 overflow-y-auto rounded-lg border border-border text-xs divide-y divide-border">
+                  <div className="px-3 py-1.5 bg-muted/40 font-medium text-muted-foreground flex gap-4">
+                    <span className="w-10 shrink-0">Row</span>
+                    <span>Issue</span>
+                  </div>
+                  {result.errors.map((e) => {
+                    const issues = e.error.split(" · ");
+                    return (
+                      <div key={e.row} className="flex gap-4 px-3 py-1.5">
+                        <span className="w-10 shrink-0 font-medium text-foreground">{e.row}</span>
+                        <span className="text-muted-foreground space-y-0.5">
+                          {issues.map((issue, idx) => {
+                            const match = issue.match(/^"(.+?)": (.+)$/);
+                            return (
+                              <span key={idx} className="block">
+                                {match ? (
+                                  <><span className="font-mono text-destructive">{match[1]}</span>: {match[2]}</>
+                                ) : issue}
+                              </span>
+                            );
+                          })}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

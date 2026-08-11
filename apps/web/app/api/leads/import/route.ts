@@ -17,9 +17,16 @@ function normalise(val: unknown): string {
   return String(val ?? "").trim();
 }
 
-function toValidEnum<T extends string>(val: string, allowed: readonly T[], fallback: T): T {
+function toValidEnum<T extends string>(val: string, allowed: readonly T[]): T | undefined {
   const v = val.toLowerCase() as T;
-  return allowed.includes(v) ? v : fallback;
+  return allowed.includes(v) ? v : undefined;
+}
+
+function normaliseUrl(val: unknown): string | undefined {
+  const s = String(val ?? "").trim();
+  if (!s) return undefined;
+  // auto-prefix so users don't need to type https://
+  return /^https?:\/\//i.test(s) ? s : `https://${s}`;
 }
 
 export async function POST(request: NextRequest) {
@@ -34,7 +41,9 @@ export async function POST(request: NextRequest) {
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const workbook = XLSX.read(buffer, { type: "buffer" });
-    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    const sheetName = workbook.SheetNames[0];
+    if (!sheetName) return Response.json({ success: false, error: "No sheets found in file" } satisfies ApiResponse, { status: 400 });
+    const sheet = workbook.Sheets[sheetName];
     const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "" });
 
     if (!rows.length) return Response.json({ success: false, error: "No rows found in file" } satisfies ApiResponse, { status: 400 });
@@ -44,6 +53,7 @@ export async function POST(request: NextRequest) {
 
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
+      const budgetRaw = r["budget"] ?? r["Budget"];
       const raw = {
         name: normalise(r["name"] ?? r["Name"]),
         company: normalise(r["company"] ?? r["Company"]) || undefined,
@@ -53,21 +63,28 @@ export async function POST(request: NextRequest) {
         phone: normalise(r["phone"] ?? r["Phone"]) || undefined,
         location: normalise(r["location"] ?? r["Location"]) || undefined,
         bio: normalise(r["bio"] ?? r["Bio"]) || undefined,
-        linkedin: normalise(r["linkedin"] ?? r["LinkedIn"]) || undefined,
-        twitter: normalise(r["twitter"] ?? r["Twitter"]) || undefined,
-        github: normalise(r["github"] ?? r["GitHub"]) || undefined,
-        instagram: normalise(r["instagram"] ?? r["Instagram"]) || undefined,
-        website: normalise(r["website"] ?? r["Website"]) || undefined,
-        platform: toValidEnum(normalise(r["platform"] ?? r["Platform"]), PLATFORM_VALUES, "other"),
-        status: toValidEnum(normalise(r["status"] ?? r["Status"]), STATUS_VALUES, "new"),
-        priority: toValidEnum(normalise(r["priority"] ?? r["Priority"]), PRIORITY_VALUES, "medium"),
+        linkedin: normaliseUrl(r["linkedin"] ?? r["LinkedIn"]),
+        twitter: normaliseUrl(r["twitter"] ?? r["Twitter"]),
+        github: normaliseUrl(r["github"] ?? r["GitHub"]),
+        instagram: normaliseUrl(r["instagram"] ?? r["Instagram"]),
+        website: normaliseUrl(r["website"] ?? r["Website"]),
+        platform: toValidEnum(normalise(r["platform"] ?? r["Platform"]), PLATFORM_VALUES),
+        status: toValidEnum(normalise(r["status"] ?? r["Status"]), STATUS_VALUES) ?? "new",
+        priority: toValidEnum(normalise(r["priority"] ?? r["Priority"]), PRIORITY_VALUES) ?? "medium",
         tags: normalise(r["tags"] ?? r["Tags"]) ? normalise(r["tags"] ?? r["Tags"]).split(",").map((t) => t.trim()).filter(Boolean) : [],
-        budget: r["budget"] ?? r["Budget"] ? Number(r["budget"] ?? r["Budget"]) || undefined : undefined,
+        budget: budgetRaw !== "" && budgetRaw != null ? Number(budgetRaw) || undefined : undefined,
       };
 
       const parsed = createLeadSchema.safeParse(raw);
       if (!parsed.success) {
-        errors.push({ row: i + 2, error: parsed.error.issues[0]?.message ?? "Validation error" });
+        const issue = parsed.error.issues[0];
+        const field = issue?.path?.[0] ? String(issue.path[0]) : null;
+        // collect ALL field errors for this row, not just the first
+        const allIssues = parsed.error.issues.map((iss) => {
+          const f = iss.path?.[0] ? String(iss.path[0]) : null;
+          return f ? `"${f}": ${iss.message}` : iss.message;
+        });
+        errors.push({ row: i + 2, error: allIssues.join(" · ") });
         continue;
       }
 
