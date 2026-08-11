@@ -116,16 +116,27 @@ export async function POST(request: NextRequest) {
       return Response.json({ success: false, error: "No valid rows to import", data: { errors } } satisfies ApiResponse, { status: 400 });
     }
 
-    // Insert in batches of 50 — ignoreDuplicates skips constraint conflicts instead of aborting the batch
+    // Insert in batches of 50 — catch unique constraint violations per batch and count actual inserts
     let inserted = 0;
     for (let i = 0; i < inserts.length; i += 50) {
       const batch = inserts.slice(i, i + 50);
       const { data: inserted_rows, error } = await supabase
         .from("leads")
-        .upsert(batch, { onConflict: "user_id,name", ignoreDuplicates: true })
+        .insert(batch)
         .select("id");
-      if (error) throw error;
-      inserted += inserted_rows?.length ?? 0;
+      if (error) {
+        // 23505 = unique_violation — fall back to inserting one-by-one so other rows still go through
+        if ((error as { code?: string }).code === "23505") {
+          for (const row of batch) {
+            const { data: single } = await supabase.from("leads").insert(row).select("id").maybeSingle();
+            if (single) inserted += 1;
+          }
+        } else {
+          throw error;
+        }
+      } else {
+        inserted += inserted_rows?.length ?? 0;
+      }
     }
 
     return Response.json({
